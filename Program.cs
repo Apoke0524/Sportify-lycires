@@ -13,7 +13,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("Spotify 三行歌詞")]
 [assembly: AssemblyProduct("Spotify 三行歌詞")]
-[assembly: AssemblyVersion("1.5.1.0")]
+[assembly: AssemblyVersion("1.5.2.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace SportifyLyrics
@@ -57,17 +57,6 @@ namespace SportifyLyrics
 
     internal sealed class LyricsController : IDisposable
     {
-        private static readonly LyricLine[] PreviewLines = {
-            new LyricLine(TimeSpan.Zero, "午後的光落在窗邊"),
-            new LyricLine(TimeSpan.FromSeconds(3), "我把腳步放慢一些"),
-            new LyricLine(TimeSpan.FromSeconds(6), "我沿著河岸慢慢往前走 直到最後一盞燈亮起"),
-            new LyricLine(TimeSpan.FromSeconds(9), "I watch the last light slip between the houses"),
-            new LyricLine(TimeSpan.FromSeconds(12), "下一段風景正要出現"),
-            new LyricLine(TimeSpan.FromSeconds(15), "路燈在身後一盞盞亮起"),
-            new LyricLine(TimeSpan.FromSeconds(18), "我沿著歌聲回家")
-        };
-        private static readonly TimeSpan PreviewDuration = TimeSpan.FromSeconds(8);
-        private static readonly TimeSpan HaloPreviewDuration = TimeSpan.FromSeconds(15);
         private static readonly TimeSpan WelcomeDuration = TimeSpan.FromSeconds(5);
 
         private readonly Dispatcher dispatcher;
@@ -101,8 +90,6 @@ namespace SportifyLyrics
         private IList<LyricLine> displayedLyrics;
         private int displayedIndex;
         private TimeSpan retryAt;
-        private TimeSpan previewUntil;
-        private bool previewWithHalo;
         private bool reading;
         private int refreshRequested;
         private volatile bool stopped;
@@ -117,8 +104,6 @@ namespace SportifyLyrics
             autoHalo.Checked = !File.Exists(autoHaloOffFile);
             autoHalo.CheckedChanged += delegate { SaveAutoHaloPreference(); Draw(); };
             menu.Items.Add(autoHalo);
-            menu.Items.Add("預覽三行歌詞（8 秒）", null, delegate { BeginPreview(false); });
-            menu.Items.Add("試看逐字柔邊（15 秒）", null, delegate { BeginPreview(true); });
             var locked = new Forms.ToolStripMenuItem("鎖定位置（滑鼠完全穿透）") { CheckOnClick = true };
             locked.CheckedChanged += delegate { overlay.MoveMode = !locked.Checked; };
             menu.Items.Add(locked);
@@ -252,7 +237,7 @@ namespace SportifyLyrics
             var key = sample == null ? null : Tuple.Create(sample.Title, sample.Artist, sample.Album,
                 (int)Math.Round(sample.Duration.TotalSeconds));
             // A seek should land directly on its destination even if it moved only one line.
-            if (displayedLyrics != PreviewLines && sample != null && frame != null &&
+            if (sample != null && frame != null &&
                 Math.Abs((PositionAt(now) - sample.Position).TotalMilliseconds) > 650)
                 displayedLyrics = null;
             frame = sample;
@@ -315,14 +300,6 @@ namespace SportifyLyrics
             }
         }
 
-        private void BeginPreview(bool withHalo)
-        {
-            previewWithHalo = withHalo;
-            previewUntil = uptime.Elapsed + (withHalo ? HaloPreviewDuration : PreviewDuration);
-            displayedLyrics = null;
-            Draw();
-        }
-
         private void SaveAutoHaloPreference()
         {
             try
@@ -342,32 +319,18 @@ namespace SportifyLyrics
         {
             cueTimer.Stop();
             var now = uptime.Elapsed;
-            var remaining = previewUntil - now;
-            bool previewing = remaining > TimeSpan.Zero;
-            bool withHalo = previewing && previewWithHalo;
             bool hasLyrics = frame != null && frame.HasTimeline && lines != null && lines.Count > 0;
-            overlay.SetHaloMode(autoHalo.Checked && !withHalo && (hasLyrics || previewing), withHalo);
-            if (previewing && (!withHalo || !hasLyrics))
-            {
-                var duration = withHalo ? HaloPreviewDuration : PreviewDuration;
-                var position = PreviewLines[1].Time + duration - remaining;
-                int index = DisplayCue(PreviewLines, position);
-                var untilNext = PreviewLines[index + 1].Time - position;
-                ScheduleDraw(remaining < untilNext ? remaining : untilNext);
-                return;
-            }
+            overlay.SetAutomaticHalo(autoHalo.Checked && hasLyrics);
             if (hasLyrics)
             {
                 var position = PositionAt(now);
                 int next = DisplayCue(lines, position) + 1;
-                TimeSpan? wake = withHalo ? remaining : (TimeSpan?)null;
                 if (frame.IsPlaying && next < lines.Count &&
                     (frame.Duration <= TimeSpan.Zero || lines[next].Time <= frame.Duration))
                 {
                     var untilNext = TimeSpan.FromMilliseconds((lines[next].Time - position).TotalMilliseconds / frame.Rate);
-                    if (!wake.HasValue || untilNext < wake.Value) wake = untilNext;
+                    ScheduleDraw(untilNext);
                 }
-                if (wake.HasValue) ScheduleDraw(wake.Value);
                 return;
             }
 

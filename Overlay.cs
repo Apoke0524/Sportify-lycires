@@ -162,17 +162,12 @@ namespace SportifyLyrics
             return effect;
         }
 
-        public bool GlyphHalo { get { return glyphHalo; } }
-
-        public void SetHaloMode(bool automatic, bool forceHalo)
+        public void SetAutomaticHalo(bool enabled)
         {
-            automatic = automatic && !forceHalo;
-            if (automaticHalo == automatic && (automatic || glyphHalo == forceHalo)) return;
-            automaticHalo = automatic;
+            if (automaticHalo == enabled) return;
+            automaticHalo = enabled;
             quietSamples = 0;
-            // Keep the current edge until the first readings when leaving a
-            // forced preview; a busy desktop should not flash back to plain text.
-            if (!automatic) SetGlyphHalo(forceHalo);
+            if (!enabled) SetGlyphHalo(false);
             UpdateBackgroundSampling();
         }
 
