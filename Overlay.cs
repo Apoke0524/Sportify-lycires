@@ -42,7 +42,7 @@ namespace SportifyLyrics
                 return fontPercent / 100.0;
             }
         }
-        private double RowSpacing { get { return 43.0 * LayoutScale; } }
+        private double RowSpacing { get { return 46.0 * LayoutScale; } }
         private double ScaledHeight { get { return WrappedHeight * fontPercent / 100; } }
         private bool fontSizeChanged;
         private readonly TranslateTransform wheelTargetOffset = new TranslateTransform();
