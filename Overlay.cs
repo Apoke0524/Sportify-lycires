@@ -16,7 +16,7 @@ namespace SportifyLyrics
 {
     public sealed class Overlay : Window
     {
-        private const double NormalWidth = 860;
+        private const double NormalWidth = 700;
         private const double NormalHeight = 146;
         private const int GwlExStyle = -20;
         private const int WsExTransparent = 0x20;
