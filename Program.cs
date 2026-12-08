@@ -13,7 +13,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("Spotify 三行歌詞")]
 [assembly: AssemblyProduct("Spotify 三行歌詞")]
-[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.5.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace SportifyLyrics
@@ -60,8 +60,8 @@ namespace SportifyLyrics
         private static readonly LyricLine[] PreviewLines = {
             new LyricLine(TimeSpan.Zero, "午後的光落在窗邊"),
             new LyricLine(TimeSpan.FromSeconds(3), "我把腳步放慢一些"),
-            new LyricLine(TimeSpan.FromSeconds(6), "讓這首歌陪我走遠"),
-            new LyricLine(TimeSpan.FromSeconds(9), "等晚風輕輕翻頁"),
+            new LyricLine(TimeSpan.FromSeconds(6), "我沿著河岸慢慢往前走 直到最後一盞燈亮起"),
+            new LyricLine(TimeSpan.FromSeconds(9), "I watch the last light slip between the houses"),
             new LyricLine(TimeSpan.FromSeconds(12), "下一段風景正要出現"),
             new LyricLine(TimeSpan.FromSeconds(15), "路燈在身後一盞盞亮起"),
             new LyricLine(TimeSpan.FromSeconds(18), "我沿著歌聲回家")

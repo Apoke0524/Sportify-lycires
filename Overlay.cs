@@ -16,8 +16,12 @@ namespace SportifyLyrics
 {
     public sealed class Overlay : Window
     {
-        private const double NormalWidth = 700;
+        private const double NormalWidth = 500;
         private const double NormalHeight = 146;
+        private const double SideMargin = 14;
+        // Reserve two visual lines per cue. The singing position stays still
+        // as a one-line lyric gives way to a two-line one.
+        private const double WrappedHeight = 262;
         private const int GwlExStyle = -20;
         private const int WsExTransparent = 0x20;
         private const int WsExToolWindow = 0x80;
@@ -29,8 +33,17 @@ namespace SportifyLyrics
         private const double BaseFontSize = 36;
         private int fontPercent = 100;
         private int wheelRemainder;
-        private double RowSpacing { get { return 43.0 * fontPercent / 100; } }
-        private double ScaledHeight { get { return NormalHeight * fontPercent / 100; } }
+        private double LayoutScale
+        {
+            get
+            {
+                if (stage.ActualHeight > 0 && stage.ActualHeight + 1 < ScaledHeight)
+                    return stage.ActualHeight / WrappedHeight;
+                return fontPercent / 100.0;
+            }
+        }
+        private double RowSpacing { get { return 43.0 * LayoutScale; } }
+        private double ScaledHeight { get { return WrappedHeight * fontPercent / 100; } }
         private bool fontSizeChanged;
         private readonly TranslateTransform wheelTargetOffset = new TranslateTransform();
         private readonly Border wheelTarget = new Border {
@@ -42,7 +55,7 @@ namespace SportifyLyrics
             Interval = TimeSpan.FromMilliseconds(650)
         };
         private const int TransitionMs = 240;
-        private readonly Grid stage = new Grid { Margin = new Thickness(12, 0, 12, 0), ClipToBounds = true };
+        private readonly Grid stage = new Grid { Margin = new Thickness(SideMargin, 0, SideMargin, 0), ClipToBounds = true };
         private readonly Border dragFrame = new Border {
             Visibility = Visibility.Collapsed, IsHitTestVisible = false,
             BorderBrush = new SolidColorBrush(Color.FromArgb(175, 235, 242, 248)),
@@ -97,10 +110,9 @@ namespace SportifyLyrics
             var bitmapCache = new BitmapCache();
             bitmapCache.Freeze();
             for (int i = 0; i < rows.Length; i++)
-            {
                 rows[i] = new Caption(stage, font, bitmapCache, BaseFontSize * fontPercent / 100);
+            for (int i = 0; i < rows.Length; i++)
                 PlaceCaption(rows[i], i - 1);
-            }
             spare = new Caption(stage, font, bitmapCache, BaseFontSize * fontPercent / 100);
             spare.Visual.Opacity = 0;
             var surface = new Grid();
@@ -110,6 +122,9 @@ namespace SportifyLyrics
             surface.Children.Add(stage);
             Content = surface;
             ReadPosition();
+            stage.SizeChanged += delegate(object sender, SizeChangedEventArgs change) {
+                if (change.WidthChanged || change.HeightChanged) ReflowCaptions();
+            };
             backgroundTimer.Tick += SampleBackground;
             wheelGestureTimer.Tick += delegate { EndWheelGesture(); };
             SourceInitialized += delegate {
@@ -261,14 +276,14 @@ namespace SportifyLyrics
             previous = SingleLine(previous);
             current = SingleLine(current);
             next = SingleLine(next);
-            if (rows[0].Text.Text == previous && rows[1].Text.Text == current && rows[2].Text.Text == next)
+            if (rows[0].Source == previous && rows[1].Source == current && rows[2].Source == next)
                 return;
 
             hasLyrics = !String.IsNullOrWhiteSpace(previous) || !String.IsNullOrWhiteSpace(current) ||
                 !String.IsNullOrWhiteSpace(next);
             if (backgroundSampler != null) backgroundSampler.InvalidateMask();
-            bool forward = direction == 1 && rows[1].Text.Text == previous && rows[2].Text.Text == current;
-            bool backward = direction == -1 && rows[0].Text.Text == current && rows[1].Text.Text == next;
+            bool forward = direction == 1 && rows[1].Source == previous && rows[2].Source == current;
+            bool backward = direction == -1 && rows[0].Source == current && rows[1].Source == next;
             bool animate = (forward || backward) && IsVisible && SystemParameters.ClientAreaAnimation;
             if (animate)
                 foreach (var row in rows) row.Capture();
@@ -282,10 +297,10 @@ namespace SportifyLyrics
                 else { rows[2] = rows[1]; rows[1] = rows[0]; rows[0] = spare; }
                 Caption incoming = spare;
                 spare = outgoing;
-                incoming.StartY = direction * RowSpacing * 1.65;
+                FitCaption(incoming, forward ? next : previous);
+                incoming.StartY = CaptionY(direction) * 1.65;
                 incoming.StartSize = SideScale;
                 incoming.StartOpacity = 0;
-                incoming.Text.Text = forward ? next : previous;
                 var story = new Storyboard();
                 Timeline.SetDesiredFrameRate(story, 40);
                 for (int i = 0; i < rows.Length; i++)
@@ -297,9 +312,9 @@ namespace SportifyLyrics
             }
             else
             {
-                rows[0].Text.Text = previous;
-                rows[1].Text.Text = current;
-                rows[2].Text.Text = next;
+                FitCaption(rows[0], previous);
+                FitCaption(rows[1], current);
+                FitCaption(rows[2], next);
                 for (int i = 0; i < rows.Length; i++) PlaceCaption(rows[i], i - 1);
             }
             UpdateBackgroundSampling();
@@ -312,6 +327,26 @@ namespace SportifyLyrics
         }
 
         private const double SideScale = 0.625;
+        private void FitCaption(Caption caption, string value)
+        {
+            double width = stage.ActualWidth > 0 ? stage.ActualWidth : NormalWidth - 2 * SideMargin;
+            caption.Fit(value, width, BaseFontSize * LayoutScale);
+        }
+
+        private void ReflowCaptions()
+        {
+            EndTransition();
+            foreach (var row in rows) FitCaption(row, row.Source);
+            for (int i = 0; i < rows.Length; i++) PlaceCaption(rows[i], i - 1);
+            if (backgroundSampler != null) backgroundSampler.InvalidateMask();
+        }
+
+        private double CaptionY(int slot)
+        {
+            if (slot == 0) return 0;
+            var neighbor = rows[slot < 0 ? 0 : 2];
+            return slot * (RowSpacing + (rows[1].ExtraHeight + neighbor.ExtraHeight * SideScale) / 2);
+        }
         // Target the element's transform path. A storyboard clones a Freezable used
         // directly as its target, which would animate a detached transform.
         private static readonly PropertyPath SlidePath = new PropertyPath("(0).(1)[1].(2)",
@@ -324,7 +359,7 @@ namespace SportifyLyrics
 
         private void PlaceCaption(Caption caption, int slot)
         {
-            caption.Offset.Y = slot * RowSpacing;
+            caption.Offset.Y = CaptionY(slot);
             caption.Scale.ScaleX = caption.Scale.ScaleY = slot == 0 ? 1 : SideScale;
             caption.Visual.Opacity = Math.Abs(slot) > 1 ? 0 : slot == 0 ? 1 : 0.85;
         }
@@ -332,7 +367,7 @@ namespace SportifyLyrics
         private void MoveCaption(Storyboard story, Caption caption, int slot, bool entering, bool leaving)
         {
             PlaceCaption(caption, slot);
-            AddMotion(story, caption.Visual, SlidePath, caption.StartY, slot * RowSpacing);
+            AddMotion(story, caption.Visual, SlidePath, caption.StartY, CaptionY(slot));
             AddMotion(story, caption.Visual, WidthPath, caption.StartSize, slot == 0 ? 1 : SideScale);
             AddMotion(story, caption.Visual, HeightPath, caption.StartSize, slot == 0 ? 1 : SideScale);
             // The departing edge fades out before the arriving edge appears. Only three lines are visible.
@@ -365,7 +400,7 @@ namespace SportifyLyrics
             transition.Remove(this);
             transition = null;
             spare.Visual.Opacity = 0;
-            spare.Text.Text = "";
+            FitCaption(spare, "");
         }
 
         private sealed class Caption
@@ -376,9 +411,14 @@ namespace SportifyLyrics
             public readonly ScaleTransform Scale = new ScaleTransform();
             public readonly TranslateTransform Offset = new TranslateTransform();
             public double StartY, StartSize, StartOpacity;
+            public string Source { get; private set; }
+            public double ExtraHeight { get; private set; }
+            private double lastWidth = -1;
+            private static readonly Size Unconstrained = new Size(double.PositiveInfinity, double.PositiveInfinity);
 
             public Caption(Grid stage, FontFamily font, BitmapCache cache, double fontSize)
             {
+                Source = "";
                 Text = new TextBlock {
                     FontFamily = font, FontSize = fontSize, FontWeight = FontWeights.Medium,
                     Foreground = Brushes.White, TextWrapping = TextWrapping.NoWrap,
@@ -395,6 +435,79 @@ namespace SportifyLyrics
                     RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = transform, CacheMode = cache
                 };
                 stage.Children.Add(Visual);
+            }
+
+            public void Fit(string source, double width, double fontSize)
+            {
+                if (source == Source && lastWidth == width && Text.FontSize == fontSize) return;
+                Source = source;
+                lastWidth = width;
+                ExtraHeight = 0;
+                Text.FontSize = fontSize;
+                Text.Text = source;
+                Text.TextWrapping = TextWrapping.NoWrap;
+                Text.LineHeight = double.NaN;
+                Text.LineStackingStrategy = LineStackingStrategy.MaxHeight;
+                Text.MaxWidth = double.PositiveInfinity;
+                Text.Measure(Unconstrained);
+                Size single = Text.DesiredSize;
+                if (single.Width <= width) return;
+
+                // A source phrase space near the middle is often a better break
+                // than an arbitrary legal CJK character boundary. Check its actual
+                // rendered widths, since character counts differ across scripts.
+                int space = -1;
+                for (int i = 1; i < source.Length - 1; i++)
+                    if (CanBreakAtSpace(source, i) &&
+                        (space < 0 || Math.Abs(i - source.Length / 2) < Math.Abs(space - source.Length / 2)))
+                        space = i;
+                if (space >= 0)
+                {
+                    Text.Text = source.Substring(0, space) + "\n" + source.Substring(space + 1);
+                    Text.Measure(Unconstrained);
+                }
+                if (space < 0 || Text.DesiredSize.Width > width || Text.DesiredSize.Width > single.Width * 0.66)
+                {
+                    // Find the narrowest balanced two-line layout with WPF's
+                    // Unicode line breaker. The Viewbox fits exceptionally long
+                    // cues only after the complete two-line block is laid out.
+                    Text.Text = source;
+                    Text.TextWrapping = TextWrapping.Wrap;
+                    Text.LineHeight = single.Height;
+                    Text.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+                    var formatter = new FormattedText(source, Text.Language.GetEquivalentCulture(), Text.FlowDirection,
+                        new Typeface(Text.FontFamily, Text.FontStyle, Text.FontWeight, Text.FontStretch),
+                        fontSize, Text.Foreground, VisualTreeHelper.GetDpi(Text).PixelsPerDip);
+                    // Reserve the width of the longest unbreakable word in a
+                    // phrase. A lone oversized token can still wrap at a glyph.
+                    double lower = single.Width * 0.45, upper = Math.Ceiling(single.Width) + 1;
+                    if (formatter.MinWidth < formatter.Width - 0.5)
+                        lower = Math.Max(lower, Math.Min(upper, formatter.MinWidth + 1));
+                    while (upper - lower > 0.5)
+                    {
+                        double middle = (lower + upper) / 2;
+                        Text.MaxWidth = middle;
+                        Text.Measure(Unconstrained);
+                        if (Text.DesiredSize.Height <= 2 * single.Height + 0.5) upper = middle;
+                        else lower = middle;
+                    }
+                    Text.MaxWidth = upper;
+                    Text.Measure(Unconstrained);
+                }
+                double fit = Math.Min(1, width / Math.Max(1, Text.DesiredSize.Width));
+                ExtraHeight = Math.Max(0, Text.DesiredSize.Height * fit - single.Height);
+            }
+
+            private static bool CanBreakAtSpace(string source, int index)
+            {
+                char space = source[index];
+                if (space != ' ' && space != '\u3000' && space != '\t') return false;
+                char next = source[index + 1];
+                var before = char.GetUnicodeCategory(source, index - 1);
+                var after = char.GetUnicodeCategory(source, index + 1);
+                return before != UnicodeCategory.OpenPunctuation && before != UnicodeCategory.InitialQuotePunctuation &&
+                    after != UnicodeCategory.ClosePunctuation && after != UnicodeCategory.FinalQuotePunctuation &&
+                    ",.:;!?，。？！、：；".IndexOf(next) < 0;
             }
 
             public void SetEffects(Effect core, Effect edge, Effect feather)
@@ -529,17 +642,9 @@ namespace SportifyLyrics
             int next = Math.Max(MinFontPercent, Math.Min(MaxFontPercent, fontPercent + 5 * detents));
             if (next == fontPercent) return;
             fontPercent = next;
-            EndTransition();
-            double size = BaseFontSize * fontPercent / 100;
-            for (int i = 0; i < rows.Length; i++)
-            {
-                rows[i].Text.FontSize = size;
-                PlaceCaption(rows[i], i - 1);
-            }
-            spare.Text.FontSize = size;
+            ReflowCaptions();
             haloCore = haloEdge = haloFeather = null;
             if (glyphHalo) UpdateCaptionEffects();
-            else if (backgroundSampler != null) backgroundSampler.InvalidateMask();
             Height = ScaledHeight;
             PlaceWindow();
             fontSizeChanged = true;
@@ -598,6 +703,8 @@ namespace SportifyLyrics
                 x = padX + (int)Math.Round((area.Width - 2 * padX) * horizontalFraction) - width / 2;
                 y = padY + (int)Math.Round((area.Height - 2 * padY) * verticalFraction) - height / 2;
             }
+            x = Math.Max(0, Math.Min(area.Width - width, x));
+            y = Math.Max(0, Math.Min(area.Height - height, y));
             SetWindowPos(hwnd, IntPtr.Zero, area.Left + x, area.Top + y, width, height, KeepZOrderAndFocus);
         }
 
