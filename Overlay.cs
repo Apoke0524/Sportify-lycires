@@ -49,13 +49,10 @@ namespace SportifyLyrics
             BorderThickness = new Thickness(1), SnapsToDevicePixels = true
         };
         private DragBackdrop dragBackdrop;
-        private bool localFrost, dragging, tintOnly;
-        private Int32Rect backdropPixels;
-        private Rect frostBounds = Rect.Empty, previousFrostBounds = Rect.Empty;
-        private DispatcherOperation frostRefresh;
-        private static readonly SolidColorBrush FrostTint = MakeTint(66);
+        private bool glyphHalo, dragging;
         private static readonly SolidColorBrush DragTint = MakeTint(40);
         private static readonly SolidColorBrush FallbackTint = MakeTint(153);
+        private static readonly Effect NormalShadow = MakeShadow(5.5, 1.6, 0.86);
         private readonly Caption[] rows = new Caption[3];
         private Caption spare;
         private Storyboard transition;
@@ -88,11 +85,6 @@ namespace SportifyLyrics
 
             Language = System.Windows.Markup.XmlLanguage.GetLanguage("zh-TW");
             var font = new FontFamily("Noto Sans TC, Microsoft JhengHei UI, Microsoft JhengHei, Segoe UI");
-            var shadow = new DropShadowEffect {
-                Color = Colors.Black, Opacity = 0.86, BlurRadius = 5.5,
-                ShadowDepth = 1.6, Direction = 270, RenderingBias = RenderingBias.Performance
-            };
-            shadow.Freeze();
             slideEase.Freeze();
             // Cache each fitted lyric with its shadow. The slide scales the cached
             // surface instead of re-rasterizing text and blur on every animation frame.
@@ -100,10 +92,10 @@ namespace SportifyLyrics
             bitmapCache.Freeze();
             for (int i = 0; i < rows.Length; i++)
             {
-                rows[i] = new Caption(stage, font, shadow, bitmapCache, BaseFontSize * fontPercent / 100);
+                rows[i] = new Caption(stage, font, bitmapCache, BaseFontSize * fontPercent / 100);
                 PlaceCaption(rows[i], i - 1);
             }
-            spare = new Caption(stage, font, shadow, bitmapCache, BaseFontSize * fontPercent / 100);
+            spare = new Caption(stage, font, bitmapCache, BaseFontSize * fontPercent / 100);
             spare.Visual.Opacity = 0;
             var surface = new Grid();
             surface.Children.Add(dragFrame);
@@ -120,9 +112,8 @@ namespace SportifyLyrics
                 ApplyMouseStyle();
             };
             Loaded += delegate { PlaceWindow(); };
-            SizeChanged += delegate { QueueFrostRefresh(); };
-            IsVisibleChanged += delegate { if (IsVisible) QueueFrostRefresh(); else HideBackdrop(); };
-            Closed += delegate { HideBackdrop(); };
+            IsVisibleChanged += delegate { if (!IsVisible) EndDrag(); };
+            Closed += delegate { EndDrag(); };
         }
 
         private static SolidColorBrush MakeTint(byte alpha)
@@ -132,16 +123,36 @@ namespace SportifyLyrics
             return brush;
         }
 
-        public bool LocalFrost
+        private static Effect MakeShadow(double radius, double depth, double opacity)
         {
-            get { return localFrost; }
+            var effect = new DropShadowEffect {
+                Color = Colors.Black, Opacity = opacity, BlurRadius = radius,
+                ShadowDepth = depth, Direction = 270, RenderingBias = RenderingBias.Performance
+            };
+            effect.Freeze();
+            return effect;
+        }
+
+        public bool GlyphHalo
+        {
+            get { return glyphHalo; }
             set
             {
-                if (localFrost == value) return;
-                localFrost = value;
-                previousFrostBounds = Rect.Empty;
-                if (value) QueueFrostRefresh(); else RefreshFrost();
+                if (glyphHalo == value) return;
+                glyphHalo = value;
+                UpdateCaptionEffects();
             }
+        }
+
+        private void UpdateCaptionEffects()
+        {
+            // Two centered shadows give each glyph a close dark edge and a soft falloff.
+            // Both sit inside the fitted lyric's bitmap cache and scale with the row.
+            double scale = fontPercent / 100.0;
+            Effect edge = glyphHalo ? MakeShadow(2.2 * scale, 0, 1) : NormalShadow;
+            Effect feather = glyphHalo ? MakeShadow(6 * scale, 0, 1) : null;
+            foreach (var row in rows) row.SetEffects(edge, feather);
+            spare.SetEffects(edge, feather);
         }
 
         public bool MoveMode
@@ -175,7 +186,6 @@ namespace SportifyLyrics
             if (animate)
                 foreach (var row in rows) row.Capture();
             EndTransition();
-            previousFrostBounds = animate && localFrost ? frostBounds : Rect.Empty;
             if (animate)
             {
                 // Move the two shared captions themselves, so their baselines and sizes
@@ -205,7 +215,6 @@ namespace SportifyLyrics
                 rows[2].Text.Text = next;
                 for (int i = 0; i < rows.Length; i++) PlaceCaption(rows[i], i - 1);
             }
-            QueueFrostRefresh();
         }
 
         private static string SingleLine(string value)
@@ -269,34 +278,40 @@ namespace SportifyLyrics
             transition = null;
             spare.Visual.Opacity = 0;
             spare.Text.Text = "";
-            previousFrostBounds = Rect.Empty;
-            QueueFrostRefresh();
         }
 
         private sealed class Caption
         {
             public readonly TextBlock Text;
+            private readonly Decorator featherLayer;
             public readonly Viewbox Visual;
             public readonly ScaleTransform Scale = new ScaleTransform();
             public readonly TranslateTransform Offset = new TranslateTransform();
             public double StartY, StartSize, StartOpacity;
 
-            public Caption(Grid stage, FontFamily font, Effect shadow, BitmapCache cache, double fontSize)
+            public Caption(Grid stage, FontFamily font, BitmapCache cache, double fontSize)
             {
                 Text = new TextBlock {
                     FontFamily = font, FontSize = fontSize, FontWeight = FontWeights.Medium,
                     Foreground = Brushes.White, TextWrapping = TextWrapping.NoWrap,
-                    TextAlignment = TextAlignment.Center, Effect = shadow
+                    TextAlignment = TextAlignment.Center, Effect = NormalShadow
                 };
+                featherLayer = new Decorator { Child = Text };
                 var transform = new TransformGroup();
                 transform.Children.Add(Scale);
                 transform.Children.Add(Offset);
                 Visual = new Viewbox {
-                    Child = Text, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly,
+                    Child = featherLayer, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly,
                     HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
                     RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = transform, CacheMode = cache
                 };
                 stage.Children.Add(Visual);
+            }
+
+            public void SetEffects(Effect edge, Effect feather)
+            {
+                Text.Effect = edge;
+                featherLayer.Effect = feather;
             }
 
             public void Capture()
@@ -349,20 +364,21 @@ namespace SportifyLyrics
                 handled = true;
                 return new IntPtr(3); // MA_NOACTIVATE
             }
-            if (message == 0x0231 && moveMode) // WM_ENTERSIZEMOVE
+            if (message == 0x0231 && moveMode && !dragging && IsVisible) // WM_ENTERSIZEMOVE
             {
                 dragging = true;
-                RefreshFrost();
+                dragBackdrop = DragBackdrop.TryShow(hwnd);
+                dragFrame.Background = dragBackdrop == null ? FallbackTint : DragTint;
+                dragFrame.Visibility = Visibility.Visible;
             }
-            if (message == 0x0047 && dragBackdrop != null) dragBackdrop.Follow(backdropPixels); // WM_WINDOWPOSCHANGED
-            if (message == 0x02E0) QueueFrostRefresh(); // WM_DPICHANGED
+            if (message == 0x0047 && dragBackdrop != null) dragBackdrop.Follow(); // WM_WINDOWPOSCHANGED
             if (message == 0x0232) // WM_EXITSIZEMOVE
             {
                 EndDrag();
                 RememberPosition();
             }
             if (message == 0x001F || message == 0x0215) EndDrag(); // WM_CANCELMODE or WM_CAPTURECHANGED
-            if (message == 0x0018 && wParam == IntPtr.Zero) { dragging = false; HideBackdrop(); } // hidden
+            if (message == 0x0018 && wParam == IntPtr.Zero) EndDrag(); // hidden
             if (message == 0x007E || (message == 0x001A && wParam.ToInt64() == 0x002F))
                 Dispatcher.BeginInvoke(new Action(PlaceWindow), DispatcherPriority.Background);
             return IntPtr.Zero;
@@ -372,77 +388,7 @@ namespace SportifyLyrics
         {
             if (!dragging) return;
             dragging = false;
-            RefreshFrost();
-        }
-
-        private void QueueFrostRefresh()
-        {
-            if (!localFrost || !IsVisible || frostRefresh != null) return;
-            // Viewboxes have their new fitted sizes after the layout pass.
-            frostRefresh = Dispatcher.BeginInvoke(new Action(delegate {
-                frostRefresh = null;
-                RefreshFrost();
-            }), DispatcherPriority.Loaded);
-        }
-
-        private Rect LyricBounds()
-        {
-            Rect bounds = Rect.Empty;
-            for (int i = 0; i < rows.Length; i++)
-            {
-                var row = rows[i];
-                if (row.Text.Text.Length == 0 || row.Visual.ActualWidth <= 0) continue;
-                double scale = i == 1 ? 1 : SideScale;
-                double width = row.Visual.ActualWidth * scale;
-                double height = row.Visual.ActualHeight * scale;
-                double top = (ActualHeight - height) / 2 + (i - 1) * RowSpacing;
-                bounds.Union(new Rect((ActualWidth - width) / 2, top, width, height));
-            }
-            if (bounds.IsEmpty) return bounds;
-            bounds.Inflate(14, 5);
-            bounds.Union(previousFrostBounds);
-            bounds.Intersect(new Rect(0, 0, ActualWidth, ActualHeight));
-            return bounds;
-        }
-
-        private void RefreshFrost()
-        {
-            if (hwnd == IntPtr.Zero || !IsVisible || (!dragging && !localFrost))
-            {
-                HideBackdrop();
-                return;
-            }
-            Rect area = dragging ? new Rect(0, 0, ActualWidth, ActualHeight) : LyricBounds();
-            if (area.IsEmpty || area.Width <= 0 || area.Height <= 0) { HideBackdrop(); return; }
-
-            backdropPixels = Int32Rect.Empty;
-            if (!dragging)
-            {
-                frostBounds = area;
-                double dpi = GetDpiForWindow(hwnd) / 96.0;
-                int x = (int)Math.Floor(area.Left * dpi), y = (int)Math.Floor(area.Top * dpi);
-                backdropPixels = new Int32Rect(x, y, (int)Math.Ceiling(area.Right * dpi) - x,
-                    (int)Math.Ceiling(area.Bottom * dpi) - y);
-            }
-            if (dragBackdrop == null && !tintOnly)
-            {
-                dragBackdrop = DragBackdrop.TryShow(hwnd, backdropPixels);
-                tintOnly = dragBackdrop == null;
-            }
-            else if (dragBackdrop != null) dragBackdrop.Follow(backdropPixels);
-
-            dragFrame.Margin = dragging ? new Thickness(0) : new Thickness(area.Left, area.Top,
-                Math.Max(0, ActualWidth - area.Right), Math.Max(0, ActualHeight - area.Bottom));
-            dragFrame.BorderThickness = new Thickness(dragging ? 1 : 0);
-            dragFrame.Background = tintOnly ? FallbackTint : dragging ? DragTint : FrostTint;
-            dragFrame.Visibility = Visibility.Visible;
-        }
-
-        private void HideBackdrop()
-        {
             dragFrame.Visibility = Visibility.Collapsed;
-            tintOnly = false;
-            frostBounds = Rect.Empty;
             if (dragBackdrop == null) return;
             var pane = dragBackdrop;
             dragBackdrop = null;
@@ -496,9 +442,9 @@ namespace SportifyLyrics
                 PlaceCaption(rows[i], i - 1);
             }
             spare.Text.FontSize = size;
+            if (glyphHalo) UpdateCaptionEffects();
             Height = ScaledHeight;
             PlaceWindow();
-            QueueFrostRefresh();
             fontSizeChanged = true;
         }
 

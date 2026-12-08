@@ -12,7 +12,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("Spotify 三行歌詞")]
 [assembly: AssemblyProduct("Spotify 三行歌詞")]
-[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.3.1.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace SportifyLyrics
@@ -66,7 +66,7 @@ namespace SportifyLyrics
             new LyricLine(TimeSpan.FromSeconds(18), "我沿著歌聲回家")
         };
         private static readonly TimeSpan PreviewDuration = TimeSpan.FromSeconds(8);
-        private static readonly TimeSpan FrostPreviewDuration = TimeSpan.FromSeconds(15);
+        private static readonly TimeSpan HaloPreviewDuration = TimeSpan.FromSeconds(15);
         private static readonly TimeSpan WelcomeDuration = TimeSpan.FromSeconds(5);
 
         private readonly Dispatcher dispatcher;
@@ -97,7 +97,7 @@ namespace SportifyLyrics
         private int displayedIndex;
         private TimeSpan retryAt;
         private TimeSpan previewUntil;
-        private bool previewWithFrost;
+        private bool previewWithHalo;
         private bool reading;
         private int refreshRequested;
         private volatile bool stopped;
@@ -109,7 +109,7 @@ namespace SportifyLyrics
             menu.Items.Add(status);
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("預覽三行歌詞（8 秒）", null, delegate { BeginPreview(false); });
-            menu.Items.Add("試看局部霧面（15 秒）", null, delegate { BeginPreview(true); });
+            menu.Items.Add("試看逐字柔邊（15 秒）", null, delegate { BeginPreview(true); });
             var locked = new Forms.ToolStripMenuItem("鎖定位置（滑鼠完全穿透）") { CheckOnClick = true };
             locked.CheckedChanged += delegate { overlay.MoveMode = !locked.Checked; };
             menu.Items.Add(locked);
@@ -306,10 +306,10 @@ namespace SportifyLyrics
             }
         }
 
-        private void BeginPreview(bool frosted)
+        private void BeginPreview(bool withHalo)
         {
-            previewWithFrost = frosted;
-            previewUntil = uptime.Elapsed + (frosted ? FrostPreviewDuration : PreviewDuration);
+            previewWithHalo = withHalo;
+            previewUntil = uptime.Elapsed + (withHalo ? HaloPreviewDuration : PreviewDuration);
             displayedLyrics = null;
             Draw();
         }
@@ -320,12 +320,12 @@ namespace SportifyLyrics
             var now = uptime.Elapsed;
             var remaining = previewUntil - now;
             bool previewing = remaining > TimeSpan.Zero;
-            bool frosted = previewing && previewWithFrost;
+            bool withHalo = previewing && previewWithHalo;
             bool hasLyrics = frame != null && frame.HasTimeline && lines != null && lines.Count > 0;
-            overlay.LocalFrost = frosted;
-            if (previewing && (!frosted || !hasLyrics))
+            overlay.GlyphHalo = withHalo;
+            if (previewing && (!withHalo || !hasLyrics))
             {
-                var duration = frosted ? FrostPreviewDuration : PreviewDuration;
+                var duration = withHalo ? HaloPreviewDuration : PreviewDuration;
                 var position = PreviewLines[1].Time + duration - remaining;
                 int index = DisplayCue(PreviewLines, position);
                 var untilNext = PreviewLines[index + 1].Time - position;
@@ -336,7 +336,7 @@ namespace SportifyLyrics
             {
                 var position = PositionAt(now);
                 int next = DisplayCue(lines, position) + 1;
-                TimeSpan? wake = frosted ? remaining : (TimeSpan?)null;
+                TimeSpan? wake = withHalo ? remaining : (TimeSpan?)null;
                 if (frame.IsPlaying && next < lines.Count &&
                     (frame.Duration <= TimeSpan.Zero || lines[next].Time <= frame.Duration))
                 {

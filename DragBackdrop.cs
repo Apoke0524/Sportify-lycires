@@ -16,7 +16,7 @@ namespace SportifyLyrics
 
         private DragBackdrop(IntPtr lyrics) { this.lyrics = lyrics; }
 
-        internal static DragBackdrop TryShow(IntPtr lyrics, Int32Rect area)
+        internal static DragBackdrop TryShow(IntPtr lyrics)
         {
             if (SystemParameters.HighContrast) return null;
             var pane = new DragBackdrop(lyrics);
@@ -32,7 +32,7 @@ namespace SportifyLyrics
                 // A layered + transparent surface passes pointer events through
                 // across process boundaries. Initialize alpha for live composition.
                 if (SetLayeredWindowAttributes(pane.Handle, 0, 254, 2) &&
-                    pane.EnableBlur() && pane.Follow(area)) return pane;
+                    pane.EnableBlur() && pane.Follow()) return pane;
             }
             catch (Win32Exception) { }
             catch (COMException) { }
@@ -56,19 +56,10 @@ namespace SportifyLyrics
             finally { Marshal.FreeHGlobal(data.Value); }
         }
 
-        // An empty area covers the full HWND while dragging. Otherwise the area
-        // is the fitted lyric rectangle in device pixels relative to the HWND.
-        internal bool Follow(Int32Rect area)
+        internal bool Follow()
         {
             Rect box;
             if (!GetWindowRect(lyrics, out box)) return false;
-            if (!area.IsEmpty)
-            {
-                box.Left += area.X;
-                box.Top += area.Y;
-                box.Right = box.Left + area.Width;
-                box.Bottom = box.Top + area.Height;
-            }
             if (hasBounds && box.Left == lastBounds.Left && box.Top == lastBounds.Top &&
                 box.Right == lastBounds.Right && box.Bottom == lastBounds.Bottom) return true;
             // Do not activate, or reorder the lyric window. Keep native pixel
