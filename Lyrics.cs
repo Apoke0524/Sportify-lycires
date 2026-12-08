@@ -44,7 +44,8 @@ namespace SportifyLyrics
             var client = new HttpClient();
             client.Timeout = TimeSpan.FromSeconds(15);
             client.MaxResponseContentBufferSize = 8 * 1024 * 1024;
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("SportifyLyrics/1.0 (+https://github.com/Apoke0524/Sportify-lycires)");
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("SportifyLyrics/" +
+                typeof(LyricsSource).Assembly.GetName().Version.ToString(2) + " (+https://github.com/Apoke0524/Sportify-lycires)");
             return client;
         }
 
