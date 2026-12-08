@@ -49,7 +49,7 @@ foreach ($assembly in $assemblies) {
 }
 $compilerArgs += "/reference:$framework\System.Runtime.dll", "/reference:$framework\System.Runtime.WindowsRuntime.dll",
     "/reference:$framework\System.Runtime.InteropServices.WindowsRuntime.dll", "/reference:$metadata"
-foreach ($file in @('Program.cs','Playback.cs','Overlay.cs','DragBackdrop.cs','Lyrics.cs','FollowSpotify.cs')) {
+foreach ($file in @('Program.cs','Playback.cs','Overlay.cs','BackgroundSampler.cs','DragBackdrop.cs','Lyrics.cs','FollowSpotify.cs')) {
     $compilerArgs += Join-Path $PSScriptRoot $file
 }
 

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.Net;
 using System.Reflection;
 using System.Runtime.Versioning;
@@ -12,7 +13,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("Spotify 三行歌詞")]
 [assembly: AssemblyProduct("Spotify 三行歌詞")]
-[assembly: AssemblyVersion("1.3.1.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace SportifyLyrics
@@ -79,6 +80,10 @@ namespace SportifyLyrics
         private readonly Forms.ContextMenuStrip menu = new Forms.ContextMenuStrip();
         private readonly Forms.ToolStripMenuItem status = new Forms.ToolStripMenuItem();
         private readonly Forms.ToolStripMenuItem follow = new Forms.ToolStripMenuItem("跟隨 Spotify 啟閉");
+        private readonly Forms.ToolStripMenuItem autoHalo = new Forms.ToolStripMenuItem("依背景自動調整柔邊");
+        private readonly string autoHaloOffFile = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "SportifyLyrics", "auto-halo.disabled");
         private EventWaitHandle spotifyEnded;
         private RegisteredWaitHandle endListener;
         private readonly Icon icon;
@@ -108,6 +113,10 @@ namespace SportifyLyrics
             status.Enabled = false;
             menu.Items.Add(status);
             menu.Items.Add(new Forms.ToolStripSeparator());
+            autoHalo.CheckOnClick = true;
+            autoHalo.Checked = !File.Exists(autoHaloOffFile);
+            autoHalo.CheckedChanged += delegate { SaveAutoHaloPreference(); Draw(); };
+            menu.Items.Add(autoHalo);
             menu.Items.Add("預覽三行歌詞（8 秒）", null, delegate { BeginPreview(false); });
             menu.Items.Add("試看逐字柔邊（15 秒）", null, delegate { BeginPreview(true); });
             var locked = new Forms.ToolStripMenuItem("鎖定位置（滑鼠完全穿透）") { CheckOnClick = true };
@@ -314,6 +323,21 @@ namespace SportifyLyrics
             Draw();
         }
 
+        private void SaveAutoHaloPreference()
+        {
+            try
+            {
+                if (autoHalo.Checked) File.Delete(autoHaloOffFile);
+                else
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(autoHaloOffFile));
+                    File.WriteAllText(autoHaloOffFile, String.Empty);
+                }
+            }
+            catch (IOException ex) { Debug.WriteLine(ex); }
+            catch (UnauthorizedAccessException ex) { Debug.WriteLine(ex); }
+        }
+
         private void Draw()
         {
             cueTimer.Stop();
@@ -322,7 +346,7 @@ namespace SportifyLyrics
             bool previewing = remaining > TimeSpan.Zero;
             bool withHalo = previewing && previewWithHalo;
             bool hasLyrics = frame != null && frame.HasTimeline && lines != null && lines.Count > 0;
-            overlay.GlyphHalo = withHalo;
+            overlay.SetHaloMode(autoHalo.Checked && !withHalo && (hasLyrics || previewing), withHalo);
             if (previewing && (!withHalo || !hasLyrics))
             {
                 var duration = withHalo ? HaloPreviewDuration : PreviewDuration;
