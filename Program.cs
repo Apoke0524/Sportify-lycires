@@ -13,7 +13,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("Spotify 三行歌詞")]
 [assembly: AssemblyProduct("Spotify 三行歌詞")]
-[assembly: AssemblyVersion("1.5.2.0")]
+[assembly: AssemblyVersion("1.6.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace SportifyLyrics
@@ -58,6 +58,7 @@ namespace SportifyLyrics
     internal sealed class LyricsController : IDisposable
     {
         private static readonly TimeSpan WelcomeDuration = TimeSpan.FromSeconds(5);
+        private static readonly TimeSpan PauseHideDelay = TimeSpan.FromSeconds(5);
 
         private readonly Dispatcher dispatcher;
         private readonly SpotifyPlayback playback = new SpotifyPlayback();
@@ -87,6 +88,7 @@ namespace SportifyLyrics
         private IList<LyricLine> lines;
         private PlaybackFrame frame;
         private TimeSpan sampledAt;
+        private TimeSpan? pauseHideAt;
         private IList<LyricLine> displayedLyrics;
         private int displayedIndex;
         private TimeSpan retryAt;
@@ -234,6 +236,12 @@ namespace SportifyLyrics
         private void Apply(PlaybackFrame sample)
         {
             TimeSpan now = uptime.Elapsed;
+            // A temporary gap in Spotify's session data does not end an observed pause.
+            if (sample != null)
+            {
+                if (sample.IsPlaying) pauseHideAt = null;
+                else if (!pauseHideAt.HasValue) pauseHideAt = now + PauseHideDelay;
+            }
             var key = sample == null ? null : Tuple.Create(sample.Title, sample.Artist, sample.Album,
                 (int)Math.Round(sample.Duration.TotalSeconds));
             // A seek should land directly on its destination even if it moved only one line.
@@ -319,6 +327,18 @@ namespace SportifyLyrics
         {
             cueTimer.Stop();
             var now = uptime.Elapsed;
+            if (pauseHideAt.HasValue)
+            {
+                var remaining = pauseHideAt.Value - now;
+                if (remaining <= TimeSpan.Zero)
+                {
+                    if (overlay.IsVisible) overlay.Hide();
+                    displayedLyrics = null;
+                    return;
+                }
+                ScheduleDraw(remaining);
+            }
+
             bool hasLyrics = frame != null && frame.HasTimeline && lines != null && lines.Count > 0;
             overlay.SetAutomaticHalo(autoHalo.Checked && hasLyrics);
             if (hasLyrics)
@@ -331,17 +351,20 @@ namespace SportifyLyrics
                     var untilNext = TimeSpan.FromMilliseconds((lines[next].Time - position).TotalMilliseconds / frame.Rate);
                     ScheduleDraw(untilNext);
                 }
-                return;
-            }
-
-            displayedLyrics = null;
-            if (frame == null && now < WelcomeDuration)
-            {
-                overlay.SetLines("", "在 Spotify 桌面版播放一首歌", "");
-                ScheduleDraw(WelcomeDuration - now);
             }
             else
-                overlay.SetLines("", "", "");
+            {
+                displayedLyrics = null;
+                if (frame == null && now < WelcomeDuration)
+                {
+                    overlay.SetLines("", "在 Spotify 桌面版播放一首歌", "");
+                    ScheduleDraw(WelcomeDuration - now);
+                }
+                else
+                    overlay.SetLines("", "", "");
+            }
+            // Prepare the current cue before showing a window hidden during a pause.
+            if (!overlay.IsVisible && frame != null && frame.IsPlaying) overlay.Show();
         }
 
         private TimeSpan PositionAt(TimeSpan now)
