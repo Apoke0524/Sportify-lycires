@@ -24,7 +24,23 @@ namespace SportifyLyrics
         private const int WsExNoActivate = 0x08000000;
         private const uint KeepZOrderAndFocus = 0x0004 | 0x0010;
 
-        private const double RowSpacing = 43;
+        private const int MinFontPercent = 75;
+        private const int MaxFontPercent = 150;
+        private const double BaseFontSize = 36;
+        private int fontPercent = 100;
+        private int wheelRemainder;
+        private double RowSpacing { get { return 43.0 * fontPercent / 100; } }
+        private double ScaledHeight { get { return NormalHeight * fontPercent / 100; } }
+        private bool fontSizeChanged;
+        private readonly TranslateTransform wheelTargetOffset = new TranslateTransform();
+        private readonly Border wheelTarget = new Border {
+            Width = 18, Height = 18, HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed,
+            IsHitTestVisible = false, Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0))
+        };
+        private readonly DispatcherTimer wheelGestureTimer = new DispatcherTimer {
+            Interval = TimeSpan.FromMilliseconds(650)
+        };
         private const int TransitionMs = 240;
         private readonly Grid stage = new Grid { Margin = new Thickness(12, 0, 12, 0), ClipToBounds = true };
         private readonly Border dragFrame = new Border {
@@ -33,6 +49,13 @@ namespace SportifyLyrics
             BorderThickness = new Thickness(1), SnapsToDevicePixels = true
         };
         private DragBackdrop dragBackdrop;
+        private bool localFrost, dragging, tintOnly;
+        private Int32Rect backdropPixels;
+        private Rect frostBounds = Rect.Empty, previousFrostBounds = Rect.Empty;
+        private DispatcherOperation frostRefresh;
+        private static readonly SolidColorBrush FrostTint = MakeTint(66);
+        private static readonly SolidColorBrush DragTint = MakeTint(40);
+        private static readonly SolidColorBrush FallbackTint = MakeTint(153);
         private readonly Caption[] rows = new Caption[3];
         private Caption spare;
         private Storyboard transition;
@@ -59,8 +82,9 @@ namespace SportifyLyrics
             Focusable = false;
             Topmost = true;
             WindowStartupLocation = WindowStartupLocation.Manual;
+            ReadFontScale();
             Width = NormalWidth;
-            Height = NormalHeight;
+            Height = ScaledHeight;
 
             Language = System.Windows.Markup.XmlLanguage.GetLanguage("zh-TW");
             var font = new FontFamily("Noto Sans TC, Microsoft JhengHei UI, Microsoft JhengHei, Segoe UI");
@@ -76,23 +100,48 @@ namespace SportifyLyrics
             bitmapCache.Freeze();
             for (int i = 0; i < rows.Length; i++)
             {
-                rows[i] = new Caption(stage, font, shadow, bitmapCache);
+                rows[i] = new Caption(stage, font, shadow, bitmapCache, BaseFontSize * fontPercent / 100);
                 PlaceCaption(rows[i], i - 1);
             }
-            spare = new Caption(stage, font, shadow, bitmapCache);
+            spare = new Caption(stage, font, shadow, bitmapCache, BaseFontSize * fontPercent / 100);
             spare.Visual.Opacity = 0;
             var surface = new Grid();
             surface.Children.Add(dragFrame);
+            wheelTarget.RenderTransform = wheelTargetOffset;
+            surface.Children.Add(wheelTarget);
             surface.Children.Add(stage);
             Content = surface;
             ReadPosition();
+            wheelGestureTimer.Tick += delegate { EndWheelGesture(); };
+            Closed += delegate { EndWheelGesture(); };
             SourceInitialized += delegate {
                 hwnd = new WindowInteropHelper(this).Handle;
                 HwndSource.FromHwnd(hwnd).AddHook(WindowMessage);
                 ApplyMouseStyle();
             };
             Loaded += delegate { PlaceWindow(); };
-            Closed += delegate { EndDrag(); };
+            SizeChanged += delegate { QueueFrostRefresh(); };
+            IsVisibleChanged += delegate { if (IsVisible) QueueFrostRefresh(); else HideBackdrop(); };
+            Closed += delegate { HideBackdrop(); };
+        }
+
+        private static SolidColorBrush MakeTint(byte alpha)
+        {
+            var brush = new SolidColorBrush(Color.FromArgb(alpha, 20, 27, 35));
+            brush.Freeze();
+            return brush;
+        }
+
+        public bool LocalFrost
+        {
+            get { return localFrost; }
+            set
+            {
+                if (localFrost == value) return;
+                localFrost = value;
+                previousFrostBounds = Rect.Empty;
+                if (value) QueueFrostRefresh(); else RefreshFrost();
+            }
         }
 
         public bool MoveMode
@@ -101,6 +150,7 @@ namespace SportifyLyrics
             set
             {
                 moveMode = value;
+                EndWheelGesture();
                 if (!value) EndDrag();
                 ApplyMouseStyle();
             }
@@ -125,6 +175,7 @@ namespace SportifyLyrics
             if (animate)
                 foreach (var row in rows) row.Capture();
             EndTransition();
+            previousFrostBounds = animate && localFrost ? frostBounds : Rect.Empty;
             if (animate)
             {
                 // Move the two shared captions themselves, so their baselines and sizes
@@ -154,6 +205,7 @@ namespace SportifyLyrics
                 rows[2].Text.Text = next;
                 for (int i = 0; i < rows.Length; i++) PlaceCaption(rows[i], i - 1);
             }
+            QueueFrostRefresh();
         }
 
         private static string SingleLine(string value)
@@ -173,7 +225,7 @@ namespace SportifyLyrics
             UIElement.RenderTransformProperty, TransformGroup.ChildrenProperty, ScaleTransform.ScaleYProperty);
         private static readonly PropertyPath OpacityPath = new PropertyPath(UIElement.OpacityProperty);
 
-        private static void PlaceCaption(Caption caption, int slot)
+        private void PlaceCaption(Caption caption, int slot)
         {
             caption.Offset.Y = slot * RowSpacing;
             caption.Scale.ScaleX = caption.Scale.ScaleY = slot == 0 ? 1 : SideScale;
@@ -217,6 +269,8 @@ namespace SportifyLyrics
             transition = null;
             spare.Visual.Opacity = 0;
             spare.Text.Text = "";
+            previousFrostBounds = Rect.Empty;
+            QueueFrostRefresh();
         }
 
         private sealed class Caption
@@ -227,10 +281,10 @@ namespace SportifyLyrics
             public readonly TranslateTransform Offset = new TranslateTransform();
             public double StartY, StartSize, StartOpacity;
 
-            public Caption(Grid stage, FontFamily font, Effect shadow, BitmapCache cache)
+            public Caption(Grid stage, FontFamily font, Effect shadow, BitmapCache cache, double fontSize)
             {
                 Text = new TextBlock {
-                    FontFamily = font, FontSize = 36, FontWeight = FontWeights.Medium,
+                    FontFamily = font, FontSize = fontSize, FontWeight = FontWeights.Medium,
                     Foreground = Brushes.White, TextWrapping = TextWrapping.NoWrap,
                     TextAlignment = TextAlignment.Center, Effect = shadow
                 };
@@ -262,12 +316,27 @@ namespace SportifyLyrics
 
         private IntPtr WindowMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
+            if (message == 0x020A && moveMode) // WM_MOUSEWHEEL, including precision-wheel partial detents
+            {
+                long keysAndDelta = wParam.ToInt64();
+                long coords = lParam.ToInt64();
+                var point = new System.Drawing.Point(unchecked((short)coords), unchecked((short)(coords >> 16)));
+                if ((keysAndDelta & 0x0008) != 0 && WindowFromPoint(point) == window) // MK_CONTROL
+                {
+                    KeepWheelTarget(point);
+                    AdjustFont(unchecked((short)(keysAndDelta >> 16)));
+                    handled = true;
+                    return IntPtr.Zero;
+                }
+                EndWheelGesture();
+            }
             // A layered HWND already passes pixels with zero alpha to the window below.
             // Let the native caption move loop drag the visible text across monitors.
             if (message == 0x0084) // WM_NCHITTEST
             {
                 handled = true;
-                return new IntPtr(moveMode ? 2 : -1); // HTCAPTION / HTTRANSPARENT
+                if (!moveMode) return new IntPtr(-1); // HTTRANSPARENT
+                return new IntPtr(GetAsyncKeyState(0x11) < 0 ? 1 : 2); // HTCLIENT for Ctrl+wheel, otherwise HTCAPTION
             }
             if (message == 0x0020 && moveMode && (lParam.ToInt64() & 0xffff) == 2) // WM_SETCURSOR
             {
@@ -280,21 +349,20 @@ namespace SportifyLyrics
                 handled = true;
                 return new IntPtr(3); // MA_NOACTIVATE
             }
-            if (message == 0x0231 && moveMode && dragFrame.Visibility != Visibility.Visible) // WM_ENTERSIZEMOVE
+            if (message == 0x0231 && moveMode) // WM_ENTERSIZEMOVE
             {
-                dragBackdrop = DragBackdrop.TryShow(hwnd);
-                dragFrame.Background = new SolidColorBrush(Color.FromArgb(
-                    (byte)(dragBackdrop == null ? 126 : 40), 20, 27, 35));
-                dragFrame.Visibility = Visibility.Visible;
+                dragging = true;
+                RefreshFrost();
             }
-            if (message == 0x0047 && dragBackdrop != null) dragBackdrop.Follow(); // WM_WINDOWPOSCHANGED
+            if (message == 0x0047 && dragBackdrop != null) dragBackdrop.Follow(backdropPixels); // WM_WINDOWPOSCHANGED
+            if (message == 0x02E0) QueueFrostRefresh(); // WM_DPICHANGED
             if (message == 0x0232) // WM_EXITSIZEMOVE
             {
                 EndDrag();
                 RememberPosition();
             }
-            if (message == 0x001F || message == 0x0215 || (message == 0x0018 && wParam == IntPtr.Zero))
-                EndDrag(); // WM_CANCELMODE, WM_CAPTURECHANGED or hidden
+            if (message == 0x001F || message == 0x0215) EndDrag(); // WM_CANCELMODE or WM_CAPTURECHANGED
+            if (message == 0x0018 && wParam == IntPtr.Zero) { dragging = false; HideBackdrop(); } // hidden
             if (message == 0x007E || (message == 0x001A && wParam.ToInt64() == 0x002F))
                 Dispatcher.BeginInvoke(new Action(PlaceWindow), DispatcherPriority.Background);
             return IntPtr.Zero;
@@ -302,11 +370,161 @@ namespace SportifyLyrics
 
         private void EndDrag()
         {
+            if (!dragging) return;
+            dragging = false;
+            RefreshFrost();
+        }
+
+        private void QueueFrostRefresh()
+        {
+            if (!localFrost || !IsVisible || frostRefresh != null) return;
+            // Viewboxes have their new fitted sizes after the layout pass.
+            frostRefresh = Dispatcher.BeginInvoke(new Action(delegate {
+                frostRefresh = null;
+                RefreshFrost();
+            }), DispatcherPriority.Loaded);
+        }
+
+        private Rect LyricBounds()
+        {
+            Rect bounds = Rect.Empty;
+            for (int i = 0; i < rows.Length; i++)
+            {
+                var row = rows[i];
+                if (row.Text.Text.Length == 0 || row.Visual.ActualWidth <= 0) continue;
+                double scale = i == 1 ? 1 : SideScale;
+                double width = row.Visual.ActualWidth * scale;
+                double height = row.Visual.ActualHeight * scale;
+                double top = (ActualHeight - height) / 2 + (i - 1) * RowSpacing;
+                bounds.Union(new Rect((ActualWidth - width) / 2, top, width, height));
+            }
+            if (bounds.IsEmpty) return bounds;
+            bounds.Inflate(14, 5);
+            bounds.Union(previousFrostBounds);
+            bounds.Intersect(new Rect(0, 0, ActualWidth, ActualHeight));
+            return bounds;
+        }
+
+        private void RefreshFrost()
+        {
+            if (hwnd == IntPtr.Zero || !IsVisible || (!dragging && !localFrost))
+            {
+                HideBackdrop();
+                return;
+            }
+            Rect area = dragging ? new Rect(0, 0, ActualWidth, ActualHeight) : LyricBounds();
+            if (area.IsEmpty || area.Width <= 0 || area.Height <= 0) { HideBackdrop(); return; }
+
+            backdropPixels = Int32Rect.Empty;
+            if (!dragging)
+            {
+                frostBounds = area;
+                double dpi = GetDpiForWindow(hwnd) / 96.0;
+                int x = (int)Math.Floor(area.Left * dpi), y = (int)Math.Floor(area.Top * dpi);
+                backdropPixels = new Int32Rect(x, y, (int)Math.Ceiling(area.Right * dpi) - x,
+                    (int)Math.Ceiling(area.Bottom * dpi) - y);
+            }
+            if (dragBackdrop == null && !tintOnly)
+            {
+                dragBackdrop = DragBackdrop.TryShow(hwnd, backdropPixels);
+                tintOnly = dragBackdrop == null;
+            }
+            else if (dragBackdrop != null) dragBackdrop.Follow(backdropPixels);
+
+            dragFrame.Margin = dragging ? new Thickness(0) : new Thickness(area.Left, area.Top,
+                Math.Max(0, ActualWidth - area.Right), Math.Max(0, ActualHeight - area.Bottom));
+            dragFrame.BorderThickness = new Thickness(dragging ? 1 : 0);
+            dragFrame.Background = tintOnly ? FallbackTint : dragging ? DragTint : FrostTint;
+            dragFrame.Visibility = Visibility.Visible;
+        }
+
+        private void HideBackdrop()
+        {
             dragFrame.Visibility = Visibility.Collapsed;
+            tintOnly = false;
+            frostBounds = Rect.Empty;
             if (dragBackdrop == null) return;
             var pane = dragBackdrop;
             dragBackdrop = null;
             pane.Dispose();
+        }
+
+        private string FontScaleFile
+        {
+            get { return Path.Combine(Path.GetDirectoryName(positionFile), "font-scale.txt"); }
+        }
+
+        private void KeepWheelTarget(System.Drawing.Point point)
+        {
+            // A resized glyph can move out from underneath a stationary pointer.
+            // One almost-clear patch keeps the rest of this wheel burst on our HWND.
+            NativeRect rect;
+            if (GetWindowRect(hwnd, out rect))
+            {
+                double dpi = GetDpiForWindow(hwnd) / 96.0;
+                wheelTargetOffset.X = (point.X - (rect.Left + (rect.Right - rect.Left) / 2.0)) / dpi;
+                wheelTargetOffset.Y = (point.Y - (rect.Top + (rect.Bottom - rect.Top) / 2.0)) / dpi;
+                wheelTarget.Visibility = Visibility.Visible;
+            }
+            wheelGestureTimer.Stop();
+            wheelGestureTimer.Start();
+        }
+
+        private void EndWheelGesture()
+        {
+            wheelGestureTimer.Stop();
+            wheelRemainder = 0;
+            wheelTarget.Visibility = Visibility.Collapsed;
+            if (!fontSizeChanged) return;
+            SaveFontScale();
+            fontSizeChanged = false;
+        }
+
+        private void AdjustFont(int delta)
+        {
+            wheelRemainder += delta;
+            int detents = wheelRemainder / 120;
+            wheelRemainder %= 120;
+            int next = Math.Max(MinFontPercent, Math.Min(MaxFontPercent, fontPercent + 5 * detents));
+            if (next == fontPercent) return;
+            fontPercent = next;
+            EndTransition();
+            double size = BaseFontSize * fontPercent / 100;
+            for (int i = 0; i < rows.Length; i++)
+            {
+                rows[i].Text.FontSize = size;
+                PlaceCaption(rows[i], i - 1);
+            }
+            spare.Text.FontSize = size;
+            Height = ScaledHeight;
+            PlaceWindow();
+            QueueFrostRefresh();
+            fontSizeChanged = true;
+        }
+
+        private void ReadFontScale()
+        {
+            try
+            {
+                int percent;
+                if (File.Exists(FontScaleFile) && int.TryParse(File.ReadAllText(FontScaleFile),
+                    NumberStyles.Integer, CultureInfo.InvariantCulture, out percent) &&
+                    percent >= MinFontPercent && percent <= MaxFontPercent)
+                    fontPercent = percent;
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        private void SaveFontScale()
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(positionFile));
+                File.WriteAllText(FontScaleFile, fontPercent.ToString(CultureInfo.InvariantCulture));
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
 
         private void PlaceWindow()
@@ -322,12 +540,14 @@ namespace SportifyLyrics
                 SetWindowPos(hwnd, IntPtr.Zero, area.Left, area.Top, 0, 0, KeepZOrderAndFocus | 0x0001);
             double scale = Math.Max(1U, GetDpiForWindow(hwnd)) / 96.0;
             int width = Math.Max(1, Math.Min((int)Math.Round(NormalWidth * scale), area.Width));
-            int height = Math.Max(1, Math.Min((int)Math.Round(NormalHeight * scale), area.Height));
+            int baseHeight = Math.Max(1, Math.Min((int)Math.Round(NormalHeight * scale), area.Height));
+            int height = Math.Max(1, Math.Min((int)Math.Round(ScaledHeight * scale), area.Height));
             int travelX = area.Width - width;
-            int travelY = area.Height - height;
+            int travelY = area.Height - baseHeight;
             int x = saved == null ? travelX / 2 : (int)Math.Round(travelX * horizontalFraction);
             int y = saved == null ? Math.Max(0, travelY - (int)Math.Round(64 * scale))
                                   : (int)Math.Round(travelY * verticalFraction);
+            y += (baseHeight - height) / 2;
             if (saved != null && savedCenter)
             {
                 int padX = AnchorMargin(area.Width, 32, scale);
@@ -415,6 +635,10 @@ namespace SportifyLyrics
         private static extern bool GetWindowRect(IntPtr window, out NativeRect rect);
         [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr window);
+        [DllImport("user32.dll")]
+        private static extern IntPtr WindowFromPoint(System.Drawing.Point point);
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")]
         private static extern IntPtr SetCursor(IntPtr cursor);
     }

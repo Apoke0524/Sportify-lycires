@@ -12,7 +12,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("Spotify 三行歌詞")]
 [assembly: AssemblyProduct("Spotify 三行歌詞")]
-[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace SportifyLyrics
@@ -61,9 +61,12 @@ namespace SportifyLyrics
             new LyricLine(TimeSpan.FromSeconds(3), "我把腳步放慢一些"),
             new LyricLine(TimeSpan.FromSeconds(6), "讓這首歌陪我走遠"),
             new LyricLine(TimeSpan.FromSeconds(9), "等晚風輕輕翻頁"),
-            new LyricLine(TimeSpan.FromSeconds(12), "下一段風景正要出現")
+            new LyricLine(TimeSpan.FromSeconds(12), "下一段風景正要出現"),
+            new LyricLine(TimeSpan.FromSeconds(15), "路燈在身後一盞盞亮起"),
+            new LyricLine(TimeSpan.FromSeconds(18), "我沿著歌聲回家")
         };
         private static readonly TimeSpan PreviewDuration = TimeSpan.FromSeconds(8);
+        private static readonly TimeSpan FrostPreviewDuration = TimeSpan.FromSeconds(15);
         private static readonly TimeSpan WelcomeDuration = TimeSpan.FromSeconds(5);
 
         private readonly Dispatcher dispatcher;
@@ -94,6 +97,7 @@ namespace SportifyLyrics
         private int displayedIndex;
         private TimeSpan retryAt;
         private TimeSpan previewUntil;
+        private bool previewWithFrost;
         private bool reading;
         private int refreshRequested;
         private volatile bool stopped;
@@ -104,12 +108,8 @@ namespace SportifyLyrics
             status.Enabled = false;
             menu.Items.Add(status);
             menu.Items.Add(new Forms.ToolStripSeparator());
-            menu.Items.Add("預覽三行歌詞（8 秒）", null, delegate
-            {
-                previewUntil = uptime.Elapsed + PreviewDuration;
-                displayedLyrics = null;
-                Draw();
-            });
+            menu.Items.Add("預覽三行歌詞（8 秒）", null, delegate { BeginPreview(false); });
+            menu.Items.Add("試看局部霧面（15 秒）", null, delegate { BeginPreview(true); });
             var locked = new Forms.ToolStripMenuItem("鎖定位置（滑鼠完全穿透）") { CheckOnClick = true };
             locked.CheckedChanged += delegate { overlay.MoveMode = !locked.Checked; };
             menu.Items.Add(locked);
@@ -306,26 +306,44 @@ namespace SportifyLyrics
             }
         }
 
+        private void BeginPreview(bool frosted)
+        {
+            previewWithFrost = frosted;
+            previewUntil = uptime.Elapsed + (frosted ? FrostPreviewDuration : PreviewDuration);
+            displayedLyrics = null;
+            Draw();
+        }
+
         private void Draw()
         {
             cueTimer.Stop();
             var now = uptime.Elapsed;
-            if (now < previewUntil)
+            var remaining = previewUntil - now;
+            bool previewing = remaining > TimeSpan.Zero;
+            bool frosted = previewing && previewWithFrost;
+            bool hasLyrics = frame != null && frame.HasTimeline && lines != null && lines.Count > 0;
+            overlay.LocalFrost = frosted;
+            if (previewing && (!frosted || !hasLyrics))
             {
-                var remaining = previewUntil - now;
-                var position = PreviewLines[1].Time + PreviewDuration - remaining;
+                var duration = frosted ? FrostPreviewDuration : PreviewDuration;
+                var position = PreviewLines[1].Time + duration - remaining;
                 int index = DisplayCue(PreviewLines, position);
                 var untilNext = PreviewLines[index + 1].Time - position;
                 ScheduleDraw(remaining < untilNext ? remaining : untilNext);
                 return;
             }
-            if (frame != null && frame.HasTimeline && lines != null && lines.Count > 0)
+            if (hasLyrics)
             {
                 var position = PositionAt(now);
                 int next = DisplayCue(lines, position) + 1;
+                TimeSpan? wake = frosted ? remaining : (TimeSpan?)null;
                 if (frame.IsPlaying && next < lines.Count &&
                     (frame.Duration <= TimeSpan.Zero || lines[next].Time <= frame.Duration))
-                    ScheduleDraw(TimeSpan.FromMilliseconds((lines[next].Time - position).TotalMilliseconds / frame.Rate));
+                {
+                    var untilNext = TimeSpan.FromMilliseconds((lines[next].Time - position).TotalMilliseconds / frame.Rate);
+                    if (!wake.HasValue || untilNext < wake.Value) wake = untilNext;
+                }
+                if (wake.HasValue) ScheduleDraw(wake.Value);
                 return;
             }
 

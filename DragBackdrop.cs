@@ -16,7 +16,7 @@ namespace SportifyLyrics
 
         private DragBackdrop(IntPtr lyrics) { this.lyrics = lyrics; }
 
-        internal static DragBackdrop TryShow(IntPtr lyrics)
+        internal static DragBackdrop TryShow(IntPtr lyrics, Int32Rect area)
         {
             if (SystemParameters.HighContrast) return null;
             var pane = new DragBackdrop(lyrics);
@@ -24,12 +24,15 @@ namespace SportifyLyrics
             {
                 if (!new Windows.UI.ViewManagement.UISettings().AdvancedEffectsEnabled) return null;
                 pane.CreateHandle(new Forms.CreateParams {
-                    Caption = "Spotify 歌詞拖曳背景",
-                    Style = unchecked((int)0x80000000), // WS_POPUP
-                    // NOREDIRECTIONBITMAP | NOACTIVATE | TOOLWINDOW | TRANSPARENT
-                    ExStyle = 0x00200000 | 0x08000000 | 0x00000080 | 0x00000020
+                    Caption = "Spotify 歌詞背景",
+                    Style = unchecked((int)0x88000000), // WS_POPUP | WS_DISABLED (visual only)
+                    // LAYERED | NOREDIRECTIONBITMAP | NOACTIVATE | TOOLWINDOW | TRANSPARENT
+                    ExStyle = 0x00080000 | 0x00200000 | 0x08000000 | 0x00000080 | 0x00000020
                 });
-                if (pane.EnableBlur() && pane.Follow()) return pane;
+                // A layered + transparent surface passes pointer events through
+                // across process boundaries. Initialize alpha for live composition.
+                if (SetLayeredWindowAttributes(pane.Handle, 0, 254, 2) &&
+                    pane.EnableBlur() && pane.Follow(area)) return pane;
             }
             catch (Win32Exception) { }
             catch (COMException) { }
@@ -53,10 +56,19 @@ namespace SportifyLyrics
             finally { Marshal.FreeHGlobal(data.Value); }
         }
 
-        internal bool Follow()
+        // An empty area covers the full HWND while dragging. Otherwise the area
+        // is the fitted lyric rectangle in device pixels relative to the HWND.
+        internal bool Follow(Int32Rect area)
         {
             Rect box;
             if (!GetWindowRect(lyrics, out box)) return false;
+            if (!area.IsEmpty)
+            {
+                box.Left += area.X;
+                box.Top += area.Y;
+                box.Right = box.Left + area.Width;
+                box.Bottom = box.Top + area.Height;
+            }
             if (hasBounds && box.Left == lastBounds.Left && box.Top == lastBounds.Top &&
                 box.Right == lastBounds.Right && box.Bottom == lastBounds.Bottom) return true;
             // Do not activate, or reorder the lyric window. Keep native pixel
@@ -87,6 +99,8 @@ namespace SportifyLyrics
         [StructLayout(LayoutKind.Sequential)]
         private struct AttributeData { public int Attribute; public IntPtr Value, Size; }
 
+        [DllImport("user32.dll")]
+        private static extern bool SetLayeredWindowAttributes(IntPtr window, uint key, byte alpha, uint flags);
         [DllImport("user32.dll")]
         private static extern bool SetWindowCompositionAttribute(IntPtr window, ref AttributeData data);
         [DllImport("user32.dll")]
