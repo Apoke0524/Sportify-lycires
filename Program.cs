@@ -13,7 +13,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("Spotify 三行歌詞")]
 [assembly: AssemblyProduct("Spotify 三行歌詞")]
-[assembly: AssemblyVersion("1.6.1.0")]
+[assembly: AssemblyVersion("1.7.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace SportifyLyrics
@@ -89,6 +89,7 @@ namespace SportifyLyrics
         private PlaybackFrame frame;
         private TimeSpan sampledAt;
         private TimeSpan? pauseHideAt;
+        private bool manuallyHidden;
         private IList<LyricLine> displayedLyrics;
         private int displayedIndex;
         private TimeSpan retryAt;
@@ -102,6 +103,10 @@ namespace SportifyLyrics
             status.Enabled = false;
             menu.Items.Add(status);
             menu.Items.Add(new Forms.ToolStripSeparator());
+            var toggleLyrics = menu.Items.Add("暫時隱藏歌詞", null, delegate { ToggleLyricsVisibility(); });
+            overlay.IsVisibleChanged += delegate {
+                toggleLyrics.Text = overlay.IsVisible ? "暫時隱藏歌詞" : "顯示歌詞";
+            };
             autoHalo.CheckOnClick = true;
             autoHalo.Checked = !File.Exists(autoHaloOffFile);
             autoHalo.CheckedChanged += delegate { SaveAutoHaloPreference(); Draw(); };
@@ -118,6 +123,9 @@ namespace SportifyLyrics
             icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
             tray.Icon = icon;
             tray.ContextMenuStrip = menu;
+            tray.MouseClick += delegate(object sender, Forms.MouseEventArgs e) {
+                if (e.Button == Forms.MouseButtons.Left) ToggleLyricsVisibility();
+            };
             SetStatus("等待 Spotify 桌面版播放");
             refreshTimer.Tick += Poll;
             cueTimer.Tick += delegate { Draw(); };
@@ -132,7 +140,6 @@ namespace SportifyLyrics
                 ListenForSpotifyExit(fromWatcher);
                 if (!fromWatcher) ConfigureFollowing(true);
             }
-            overlay.Show();
             tray.Visible = true;
             Draw();
             Poll(null, EventArgs.Empty);
@@ -323,21 +330,25 @@ namespace SportifyLyrics
             catch (UnauthorizedAccessException ex) { Debug.WriteLine(ex); }
         }
 
+        private void ToggleLyricsVisibility()
+        {
+            manuallyHidden = overlay.IsVisible;
+            if (!manuallyHidden && pauseHideAt.HasValue)
+                pauseHideAt = uptime.Elapsed + PauseHideDelay;
+            Draw();
+        }
+
         private void Draw()
         {
             cueTimer.Stop();
             var now = uptime.Elapsed;
-            if (pauseHideAt.HasValue)
+            if (manuallyHidden || (pauseHideAt.HasValue && now >= pauseHideAt.Value))
             {
-                var remaining = pauseHideAt.Value - now;
-                if (remaining <= TimeSpan.Zero)
-                {
-                    if (overlay.IsVisible) overlay.Hide();
-                    displayedLyrics = null;
-                    return;
-                }
-                ScheduleDraw(remaining);
+                if (overlay.IsVisible) overlay.Hide();
+                displayedLyrics = null;
+                return;
             }
+            if (pauseHideAt.HasValue) ScheduleDraw(pauseHideAt.Value - now);
 
             bool hasLyrics = frame != null && frame.HasTimeline && lines != null && lines.Count > 0;
             overlay.SetAutomaticHalo(autoHalo.Checked && hasLyrics);
@@ -363,8 +374,8 @@ namespace SportifyLyrics
                 else
                     overlay.SetLines("", "", "");
             }
-            // Prepare the current cue before showing a window hidden during a pause.
-            if (!overlay.IsVisible && frame != null && frame.IsPlaying) overlay.Show();
+            // Set the current cue before revealing the window after either kind of hide.
+            if (!overlay.IsVisible) overlay.Show();
         }
 
         private TimeSpan PositionAt(TimeSpan now)
