@@ -27,6 +27,12 @@ namespace SportifyLyrics
         private const double RowSpacing = 43;
         private const int TransitionMs = 240;
         private readonly Grid stage = new Grid { Margin = new Thickness(12, 0, 12, 0), ClipToBounds = true };
+        private readonly Border dragFrame = new Border {
+            Visibility = Visibility.Collapsed, IsHitTestVisible = false,
+            BorderBrush = new SolidColorBrush(Color.FromArgb(175, 235, 242, 248)),
+            BorderThickness = new Thickness(1), SnapsToDevicePixels = true
+        };
+        private DragBackdrop dragBackdrop;
         private readonly Caption[] rows = new Caption[3];
         private Caption spare;
         private Storyboard transition;
@@ -56,7 +62,8 @@ namespace SportifyLyrics
             Width = NormalWidth;
             Height = NormalHeight;
 
-            var font = new FontFamily("Segoe UI Variable Display, Microsoft JhengHei UI, Segoe UI, Microsoft JhengHei");
+            Language = System.Windows.Markup.XmlLanguage.GetLanguage("zh-TW");
+            var font = new FontFamily("Noto Sans TC, Microsoft JhengHei UI, Microsoft JhengHei, Segoe UI");
             var shadow = new DropShadowEffect {
                 Color = Colors.Black, Opacity = 0.86, BlurRadius = 5.5,
                 ShadowDepth = 1.6, Direction = 270, RenderingBias = RenderingBias.Performance
@@ -74,7 +81,10 @@ namespace SportifyLyrics
             }
             spare = new Caption(stage, font, shadow, bitmapCache);
             spare.Visual.Opacity = 0;
-            Content = stage;
+            var surface = new Grid();
+            surface.Children.Add(dragFrame);
+            surface.Children.Add(stage);
+            Content = surface;
             ReadPosition();
             SourceInitialized += delegate {
                 hwnd = new WindowInteropHelper(this).Handle;
@@ -82,6 +92,7 @@ namespace SportifyLyrics
                 ApplyMouseStyle();
             };
             Loaded += delegate { PlaceWindow(); };
+            Closed += delegate { EndDrag(); };
         }
 
         public bool MoveMode
@@ -90,6 +101,7 @@ namespace SportifyLyrics
             set
             {
                 moveMode = value;
+                if (!value) EndDrag();
                 ApplyMouseStyle();
             }
         }
@@ -150,7 +162,7 @@ namespace SportifyLyrics
                 .Replace('\u0085', ' ').Replace('\u2028', ' ').Replace('\u2029', ' ');
         }
 
-        private const double SideScale = 0.645;
+        private const double SideScale = 0.625;
         // Target the element's transform path. A storyboard clones a Freezable used
         // directly as its target, which would animate a detached transform.
         private static readonly PropertyPath SlidePath = new PropertyPath("(0).(1)[1].(2)",
@@ -218,7 +230,7 @@ namespace SportifyLyrics
             public Caption(Grid stage, FontFamily font, Effect shadow, BitmapCache cache)
             {
                 Text = new TextBlock {
-                    FontFamily = font, FontSize = 35, FontWeight = FontWeights.Medium,
+                    FontFamily = font, FontSize = 36, FontWeight = FontWeights.Medium,
                     Foreground = Brushes.White, TextWrapping = TextWrapping.NoWrap,
                     TextAlignment = TextAlignment.Center, Effect = shadow
                 };
@@ -268,10 +280,33 @@ namespace SportifyLyrics
                 handled = true;
                 return new IntPtr(3); // MA_NOACTIVATE
             }
-            if (message == 0x0232) RememberPosition(); // WM_EXITSIZEMOVE
+            if (message == 0x0231 && moveMode && dragFrame.Visibility != Visibility.Visible) // WM_ENTERSIZEMOVE
+            {
+                dragBackdrop = DragBackdrop.TryShow(hwnd);
+                dragFrame.Background = new SolidColorBrush(Color.FromArgb(
+                    (byte)(dragBackdrop == null ? 126 : 40), 20, 27, 35));
+                dragFrame.Visibility = Visibility.Visible;
+            }
+            if (message == 0x0047 && dragBackdrop != null) dragBackdrop.Follow(); // WM_WINDOWPOSCHANGED
+            if (message == 0x0232) // WM_EXITSIZEMOVE
+            {
+                EndDrag();
+                RememberPosition();
+            }
+            if (message == 0x001F || message == 0x0215 || (message == 0x0018 && wParam == IntPtr.Zero))
+                EndDrag(); // WM_CANCELMODE, WM_CAPTURECHANGED or hidden
             if (message == 0x007E || (message == 0x001A && wParam.ToInt64() == 0x002F))
                 Dispatcher.BeginInvoke(new Action(PlaceWindow), DispatcherPriority.Background);
             return IntPtr.Zero;
+        }
+
+        private void EndDrag()
+        {
+            dragFrame.Visibility = Visibility.Collapsed;
+            if (dragBackdrop == null) return;
+            var pane = dragBackdrop;
+            dragBackdrop = null;
+            pane.Dispose();
         }
 
         private void PlaceWindow()
