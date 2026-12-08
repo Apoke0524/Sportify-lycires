@@ -302,7 +302,7 @@ namespace SportifyLyrics
                 incoming.StartSize = SideScale;
                 incoming.StartOpacity = 0;
                 var story = new Storyboard();
-                Timeline.SetDesiredFrameRate(story, 40);
+                Timeline.SetDesiredFrameRate(story, 60);
                 for (int i = 0; i < rows.Length; i++)
                     MoveCaption(story, rows[i], i - 1, rows[i] == incoming, false);
                 MoveCaption(story, outgoing, -direction * 2, false, true);
