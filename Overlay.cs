@@ -62,7 +62,7 @@ namespace SportifyLyrics
             BorderThickness = new Thickness(1), SnapsToDevicePixels = true
         };
         private DragBackdrop dragBackdrop;
-        private bool glyphHalo, automaticHalo, hasLyrics, dragging, closed;
+        private bool darkText, glyphHalo, automaticHalo, hasSyncedLyrics, hasLyrics, dragging, closed;
         private int quietSamples;
         private BackgroundSampler backgroundSampler;
         private readonly DispatcherTimer backgroundTimer = new DispatcherTimer(DispatcherPriority.Background);
@@ -70,7 +70,8 @@ namespace SportifyLyrics
         private static readonly TimeSpan SamplingInterval = TimeSpan.FromMilliseconds(1500);
         private static readonly SolidColorBrush DragTint = MakeTint(40);
         private static readonly SolidColorBrush FallbackTint = MakeTint(153);
-        private static readonly Effect NormalShadow = MakeShadow(5.5, 1.6, 0.86);
+        private static readonly Effect DarkShadow = MakeShadow(Colors.Black, 5.5, 1.6, 0.86);
+        private static readonly Effect LightShadow = MakeShadow(Colors.White, 5.5, 1.6, 0.86);
         private Effect haloCore, haloEdge, haloFeather;
         private readonly Caption[] rows = new Caption[3];
         private Caption spare;
@@ -152,54 +153,60 @@ namespace SportifyLyrics
             return brush;
         }
 
-        private static Effect MakeShadow(double radius, double depth, double opacity)
+        private static Effect MakeShadow(Color color, double radius, double depth, double opacity)
         {
             var effect = new DropShadowEffect {
-                Color = Colors.Black, Opacity = opacity, BlurRadius = radius,
+                Color = color, Opacity = opacity, BlurRadius = radius,
                 ShadowDepth = depth, Direction = 270, RenderingBias = RenderingBias.Performance
             };
             effect.Freeze();
             return effect;
         }
 
-        public void SetAutomaticHalo(bool enabled)
+        public void ConfigureBackground(bool hasSyncedLyrics, bool enhanceBusyBackgrounds)
         {
-            if (automaticHalo == enabled) return;
-            automaticHalo = enabled;
+            if (this.hasSyncedLyrics == hasSyncedLyrics && automaticHalo == enhanceBusyBackgrounds) return;
+            this.hasSyncedLyrics = hasSyncedLyrics;
+            automaticHalo = enhanceBusyBackgrounds;
             quietSamples = 0;
-            if (!enabled) SetGlyphHalo(false);
+            if (!automaticHalo) SetAppearance(darkText, false);
             UpdateBackgroundSampling();
         }
 
-        private void SetGlyphHalo(bool enabled)
+        private void SetAppearance(bool useDarkText, bool useHalo)
         {
-            if (glyphHalo == enabled) return;
-            glyphHalo = enabled;
+            if (darkText == useDarkText && glyphHalo == useHalo) return;
+            if (darkText != useDarkText) haloCore = haloEdge = haloFeather = null;
+            darkText = useDarkText;
+            glyphHalo = useHalo;
             UpdateCaptionEffects();
         }
 
         private void UpdateCaptionEffects()
         {
-            // The close pair darkens the edge of each stroke. The wider outer
+            // The close pair outlines the edge of each stroke. The wider outer
             // shadow feathers that edge. All four rows share these frozen effects.
             if (glyphHalo && haloCore == null)
             {
                 double scale = fontPercent / 100.0;
-                haloCore = MakeShadow(2.2 * scale, 0, 1);
-                haloEdge = MakeShadow(4.4 * scale, 0, 1);
-                haloFeather = MakeShadow(8 * scale, 0, 1);
+                Color outline = darkText ? Colors.White : Colors.Black;
+                haloCore = MakeShadow(outline, 2.2 * scale, 0, 1);
+                haloEdge = MakeShadow(outline, 4.4 * scale, 0, 1);
+                haloFeather = MakeShadow(outline, 8 * scale, 0, 1);
             }
-            Effect core = glyphHalo ? haloCore : NormalShadow;
+            Brush textColor = darkText ? Brushes.Black : Brushes.White;
+            Effect shadow = darkText ? LightShadow : DarkShadow;
+            Effect core = glyphHalo ? haloCore : shadow;
             Effect edge = glyphHalo ? haloEdge : null;
             Effect feather = glyphHalo ? haloFeather : null;
-            foreach (var row in rows) row.SetEffects(core, edge, feather);
-            spare.SetEffects(core, edge, feather);
+            foreach (var row in rows) row.SetAppearance(textColor, core, edge, feather);
+            spare.SetAppearance(textColor, core, edge, feather);
             if (backgroundSampler != null) backgroundSampler.InvalidateMask();
         }
 
         private void UpdateBackgroundSampling()
         {
-            if (automaticHalo && hasLyrics && IsVisible && IsLoaded && !dragging && !closed)
+            if (hasSyncedLyrics && hasLyrics && IsVisible && IsLoaded && !dragging && !closed)
             {
                 if (!backgroundTimer.IsEnabled)
                 {
@@ -215,7 +222,7 @@ namespace SportifyLyrics
                 backgroundSampler = null;
             }
             quietSamples = 0;
-            if (automaticHalo && !hasLyrics) SetGlyphHalo(false);
+            if (!hasSyncedLyrics || !hasLyrics) SetAppearance(false, false);
         }
 
         private void SampleBackground(object sender, EventArgs args)
@@ -235,18 +242,23 @@ namespace SportifyLyrics
             area.Intersect(new Rect(surface.RenderSize));
             if (area.IsEmpty || area.Width <= 0 || area.Height <= 0) return;
             if (backgroundSampler == null) backgroundSampler = new BackgroundSampler();
-            double score;
-            if (!backgroundSampler.TryMeasure(surface, area, out score))
+            double score, lightBalance;
+            if (!backgroundSampler.TryMeasure(surface, area, out score, out lightBalance))
             {
                 quietSamples = 0;
                 return;
             }
 
-            // Step up on a single busy reading. Require two clear readings and
-            // a lower threshold to step down when a video or scrolling page varies.
+            ApplyBackgroundSample(score, lightBalance);
+        }
+
+        private void ApplyBackgroundSample(double score, double lightBalance)
+        {
+            // Keep the current color when a mixed backdrop has no clear majority.
+            bool useDarkText = darkText ? lightBalance > -0.12 : lightBalance >= 0.12;
             quietSamples = glyphHalo && score <= 0.075 ? quietSamples + 1 : 0;
-            if (score >= 0.14) SetGlyphHalo(true);
-            else if (quietSamples >= 2) SetGlyphHalo(false);
+            bool useHalo = automaticHalo && (score >= 0.14 || (glyphHalo && quietSamples < 2));
+            SetAppearance(useDarkText, useHalo);
         }
 
         public bool MoveMode
@@ -417,7 +429,7 @@ namespace SportifyLyrics
                 Text = new TextBlock {
                     FontFamily = font, FontSize = fontSize, FontWeight = FontWeights.Medium,
                     Foreground = Brushes.White, TextWrapping = TextWrapping.NoWrap,
-                    TextAlignment = TextAlignment.Center, Effect = NormalShadow
+                    TextAlignment = TextAlignment.Center, Effect = DarkShadow
                 };
                 edgeLayer = new Decorator { Child = Text };
                 featherLayer = new Decorator { Child = edgeLayer };
@@ -505,8 +517,9 @@ namespace SportifyLyrics
                     ",.:;!?，。？！、：；".IndexOf(next) < 0;
             }
 
-            public void SetEffects(Effect core, Effect edge, Effect feather)
+            public void SetAppearance(Brush textColor, Effect core, Effect edge, Effect feather)
             {
+                Text.Foreground = textColor;
                 Text.Effect = core;
                 edgeLayer.Effect = edge;
                 featherLayer.Effect = feather;

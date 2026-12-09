@@ -9,6 +9,7 @@ namespace SportifyLyrics
     internal sealed class BackgroundSampler : IDisposable
     {
         private const int MaxColumns = 193, MaxRows = 79;
+        private static readonly double[] LinearSrgb = MakeLinearSrgbTable();
         private readonly int[] colors = new int[MaxColumns * MaxRows];
         private readonly int[] silhouette = new int[MaxColumns * MaxRows];
         private readonly bool[] clear = new bool[MaxColumns * MaxRows];
@@ -20,9 +21,9 @@ namespace SportifyLyrics
 
         public void InvalidateMask() { maskArea = Rect.Empty; }
 
-        public bool TryMeasure(FrameworkElement surface, Rect area, out double score)
+        public bool TryMeasure(FrameworkElement surface, Rect area, out double score, out double lightBalance)
         {
-            score = 0;
+            score = lightBalance = 0;
             if (surface == null || !surface.IsVisible || PresentationSource.FromVisual(surface) == null)
                 return false;
             area.Intersect(new Rect(surface.RenderSize));
@@ -56,21 +57,22 @@ namespace SportifyLyrics
             if (desktop == IntPtr.Zero) return false;
             try
             {
-                return ReadRegion(desktop, region, width, height, out score);
+                return ReadRegion(desktop, region, width, height, out score, out lightBalance);
             }
             finally { ReleaseDC(IntPtr.Zero, desktop); }
         }
 
-        private bool ReadRegion(IntPtr source, PixelRect region, int width, int height, out double score)
+        private bool ReadRegion(IntPtr source, PixelRect region, int width, int height, out double score,
+            out double lightBalance)
         {
-            score = 0;
+            score = lightBalance = 0;
             // CAPTUREBLT keeps other apps' layered content. The separately drawn
             // alpha mask excludes only our lyrics, including their halo.
             if (!EnsureBuffer(source) || !StretchBlt(memoryDC, 0, 0, width, height,
                 source, region.Left, region.Top, region.Right - region.Left, region.Bottom - region.Top,
                 0x40CC0020) || !GdiFlush()) return false;
             Marshal.Copy(bits, colors, 0, MaxColumns * height);
-            return Measure(width, height, out score);
+            return Measure(width, height, out score, out lightBalance);
         }
 
         private void BuildMask(FrameworkElement surface, Rect area, int width, int height)
@@ -101,17 +103,26 @@ namespace SportifyLyrics
             maskHeight = height;
         }
 
-        private bool Measure(int width, int height, out double score)
+        private bool Measure(int width, int height, out double score, out double lightBalance)
         {
             Array.Clear(tilePairs, 0, tilePairs.Length);
             Array.Clear(tileEdges, 0, tileEdges.Length);
             int pairs = 0, edges = 0;
+            int samples = 0, light = 0, dark = 0;
             for (int y = 0; y < height; y++)
                 for (int x = 0; x < width; x++)
                 {
                     int index = y * width + x;
                     if (!clear[index]) continue;
                     int pixel = y * MaxColumns + x;
+                    int color = colors[pixel];
+                    double luminance = 0.2126 * LinearSrgb[(color >> 16) & 255] +
+                        0.7152 * LinearSrgb[(color >> 8) & 255] + 0.0722 * LinearSrgb[color & 255];
+                    // Black and white have equal contrast at about 0.18.
+                    // Midtones near that crossover don't vote for either color.
+                    if (luminance >= 0.20) light++;
+                    else if (luminance <= 0.16) dark++;
+                    samples++;
                     int neighbors = 0, changes = 0;
                     if (x > 0 && clear[index - 1])
                     {
@@ -130,12 +141,24 @@ namespace SportifyLyrics
                     edges += changes;
                 }
             score = pairs == 0 ? 0 : (double)edges / pairs;
+            lightBalance = samples == 0 ? 0 : (double)(light - dark) / samples;
             // A patch of busy text under one part of the current lyric can
             // disappear in the overall average. Require enough local evidence.
             for (int i = 0; i < tilePairs.Length; i++)
                 if (tilePairs[i] >= 48)
                     score = Math.Max(score, 0.84 * tileEdges[i] / tilePairs[i]);
             return pairs >= 24;
+        }
+
+        private static double[] MakeLinearSrgbTable()
+        {
+            var table = new double[256];
+            for (int i = 0; i < table.Length; i++)
+            {
+                double channel = i / 255.0;
+                table[i] = channel <= 0.04045 ? channel / 12.92 : Math.Pow((channel + 0.055) / 1.055, 2.4);
+            }
+            return table;
         }
 
         private static bool Edge(int a, int b)

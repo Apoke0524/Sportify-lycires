@@ -13,7 +13,7 @@ using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("Spotify 三行歌詞")]
 [assembly: AssemblyProduct("Spotify 三行歌詞")]
-[assembly: AssemblyVersion("1.7.0.0")]
+[assembly: AssemblyVersion("1.8.0.0")]
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 namespace SportifyLyrics
@@ -351,7 +351,7 @@ namespace SportifyLyrics
             if (pauseHideAt.HasValue) ScheduleDraw(pauseHideAt.Value - now);
 
             bool hasLyrics = frame != null && frame.HasTimeline && lines != null && lines.Count > 0;
-            overlay.SetAutomaticHalo(autoHalo.Checked && hasLyrics);
+            overlay.ConfigureBackground(hasLyrics, autoHalo.Checked);
             if (hasLyrics)
             {
                 var position = PositionAt(now);
